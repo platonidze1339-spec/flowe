@@ -2,7 +2,7 @@
 // Копии Supabase не участвуют в локальной транзакции сохранения растения.
 window.flowersCloud=(()=>{
  const bucket='/storage/v1/object/flowers-v6/', table='/rest/v1/flower_backups';
- const chunkSize=4*1024*1024, validHash=/^[a-f0-9]{64}$/;
+ const validHash=/^[a-f0-9]{64}$/;
  const load=()=>read('meta','flowersCloudV6');
  const save=c=>transaction(['meta'],'readwrite',g=>c?g('meta').put(c,'flowersCloudV6'):g('meta').delete('flowersCloudV6'));
  const revision=async()=>await read('meta','collectionRevision')||'v5';
@@ -63,27 +63,75 @@ window.flowersCloud=(()=>{
   if(await digest(blob)!==h)fail('Фотография повреждена. Попробуйте другую версию.');
   return blob
  }
+ const maxPhotoBytes=500000;
+ async function compressPhoto(file){
+  if(file.size<=maxPhotoBytes)return file;
+  const image=await createImageBitmap(file);
+  const canvas=document.createElement('canvas');
+  try{
+   const longest=Math.max(image.width,image.height);
+   let edge=Math.min(longest,2048);
+   for(;;){
+    canvas.width=Math.max(1,Math.round(image.width*edge/longest));
+    canvas.height=Math.max(1,Math.round(image.height*edge/longest));
+    const ctx=canvas.getContext('2d',{alpha:false});
+    ctx.fillStyle='#fff';ctx.fillRect(0,0,canvas.width,canvas.height);
+    ctx.imageSmoothingQuality='high';
+    ctx.drawImage(image,0,0,canvas.width,canvas.height);
+    for(const quality of [.87,.79,.70]){
+     const out=await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',quality));
+     if(!out?.size||out.type!=='image/jpeg')fail('Ошибка сжатия JPEG.');
+     if(out.size<=maxPhotoBytes)return out
+    }
+    if(edge<=512)fail('Не удалось уменьшить фотографию.');
+    edge=Math.floor(edge*.8)
+   }
+  }finally{image.close();canvas.width=canvas.height=1}
+ }
+ async function missingParts(c,hashes){
+  if(!hashes.length)return [];
+  const result=await request(c,'/rest/v1/rpc/flower_missing',{body:{hashes}});
+  if(!Array.isArray(result))fail('Не удалось проверить файлы в облаке.');
+  return result
+ }
  async function backup(c,automatic){
   const rev=await revision();
   if(automatic&&rev===c.done)return;
   status('Проверяем фотографии…');
-  const {parts,data}=await snapshot(true).catch(()=>fail('Не удалось прочитать коллекцию. Проверьте фотографии в настройках.'));
-  const {list,locations,sizes,portraits}=JSON.parse(data);
+  const snap=await snapshot(true).catch(()=>fail('Не удалось прочитать коллекцию. Проверьте фотографии в настройках.'));
+  const meta=JSON.parse(snap.data);
+  const {list,locations,sizes,portraits}=meta;
   if(!list.length&&!locations.length)fail('Коллекция пуста. Предыдущие копии сохранены.');
-  const chunks=[],files=new Map();
-  let bytes=0;
-  for(const [index,file] of parts.entries()){
-   bytes+=file.size;
-   for(let i=0;i<file.size;i+=chunkSize){
-    const b=file.slice(i,i+chunkSize),h=file.size<=chunkSize?(sizes[index]||portraits[index-sizes.length])[2]:await digest(b);
-    chunks.push(h);files.set(h,b)
-   }
+  // Keep only the mapping of original hashes to verified cloud JPEGs.
+  const index={},chunks=[],files=new Map(),known=new Set();
+  for(const [size,,hash] of sizes){
+   const prior=c.jpegIndex?.[hash];
+   if(size>maxPhotoBytes&&prior?.[0]>0&&prior[0]<=maxPhotoBytes&&validHash.test(prior[2]))known.add(prior[2])
   }
+  for(const h of await missingParts(c,[...known]))known.delete(h);
+  let bytes=0;
+  for(const [i,source] of snap.parts.entries()){
+   let info=sizes[i]||portraits[i-sizes.length];
+   if(i<sizes.length&&source.size>maxPhotoBytes){
+    const original=info[2],previous=c.jpegIndex?.[original];
+    if(!index[original]&&!known.has(previous?.[2])){
+     status('Сжимаем фото · '+(i+1)+' из '+sizes.length);
+     const jpeg=await compressPhoto(source).catch(()=>fail('Не удалось сжать фото № '+(i+1)+'. Проверьте снимок на устройстве.'));
+     const hash=await digest(jpeg);
+     index[original]=[jpeg.size,jpeg.type,hash];files.set(hash,jpeg)
+    }
+    index[original]??=previous; sizes[i]=info=index[original]
+   }else{
+    files.set(info[2],source)
+   }
+   bytes+=i<sizes.length?info[0]:info[1];
+   chunks.push(info[2])
+  }
+  const data=JSON.stringify(meta);
   const manifest=JSON.stringify({data,chunks}),blob=new Blob([manifest]);
   if(blob.size>12000000)fail('Слишком много записей для одной версии. Скачайте локальную копию.');
   const checksum=await digest(blob);
-  const missing=await request(c,'/rest/v1/rpc/flower_missing',{body:{hashes:[...files.keys()]}});
-  if(!Array.isArray(missing))fail('Проверьте установку supabase.sql.');
+  const missing=await missingParts(c,[...files.keys()]);
   let count=0;
   for(const h of missing){
    if(!files.has(h))fail('Не удалось проверить список файлов.');
@@ -98,7 +146,7 @@ window.flowersCloud=(()=>{
    [saved]=await request(c,table+'?select=created_at',{body:{manifest,checksum,bytes,plant_count:list.length},headers:{Prefer:'return=representation'}})
   }
   if(!saved?.created_at)fail('Облако не подтвердило запись.');
-  c.last=saved.created_at;c.done=rev;c.bytes=bytes;
+  c.last=saved.created_at;c.done=rev;c.bytes=bytes;c.jpegIndex=index;
   c.error='';
   await save(c);
   if(await revision()!==rev)schedule();
@@ -115,7 +163,7 @@ window.flowersCloud=(()=>{
    if(!seen.has(h))seen.set(h,await getPiece(c,h));
    parts.push(seen.get(h))
   }
-  status('Проверяем оригиналы и создаём миниатюры…');
+  status('Проверяем снимки и создаём миниатюры…');
   const count=await restore(await packSnapshot({data,parts}),true).catch(()=>fail('Проверьте свободное место или выберите другую копию.'));
   return 'Добавлено растений · '+count+'. Существующие карточки сохранены.'
  }
@@ -140,7 +188,7 @@ window.flowersCloud=(()=>{
    <p>${c.last?'Последняя копия с этого устройства · '+date(c.last)+' · '+mb(c.bytes):'С этого устройства ещё нет копий.'}</p>
    <p>${c.done===rev?'Все изменения сохранены в облаке.':'Есть изменения без подтверждённой облачной копии.'}</p>
    <label class="cloudSwitch"><input type="checkbox" id="cloudAuto" ${c.auto?'checked':''}>Автокопирование</label>
-   <small>После изменений и при возвращении в приложение с интернетом. Удалённые снимки остаются в старых версиях.</small>
+   <small>Копирование после изменений и при возвращении в приложение с интернетом. Для облака фото больше 500 КБ уменьшаются до 500 КБ. Оригиналы остаются на устройстве. После восстановления из облака будут доступны сжатые снимки.</small>
    <button class="primary wide" id="cloudNow">Создать копию</button>
    <button class="wide" id="cloudHistory">Восстановить из облака</button>
    <div id="cloudVersions"></div>
@@ -255,3 +303,4 @@ window.flowersCloud=(()=>{
  ready.then(async()=>{if(db){badge(await load());schedule(1000)}}).catch(()=>{});
  return {settings}
 })();
+
