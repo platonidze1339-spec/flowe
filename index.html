@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="ru"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#ffffff"><title>Цветочки</title>
+<link rel="manifest" href="app.webmanifest"><link rel="icon" href="icon192.png"><link rel="apple-touch-icon" href="icon192.png"><link rel="stylesheet" href="style.css">
+<script defer src="app.js"></script><script defer src="cloud.js"></script></head>
+<body><header><div class="wrap bar">
+<div class="brand"><svg viewBox="-35 -35 70 70" width="36" height="36" fill="#27674d"><defs><ellipse id="petal" cy="-17" rx="11" ry="17"/></defs><use href="#petal"/><use href="#petal" transform="rotate(60)"/><use href="#petal" transform="rotate(120)"/><use href="#petal" transform="rotate(180)"/><use href="#petal" transform="rotate(240)"/><use href="#petal" transform="rotate(300)"/><circle r="8" fill="#f3ce6b"/></svg>Цветочки</div>
+<nav><button data-icon="grid">Коллекция</button><button data-icon="shelf">Полки</button><button data-icon="heart">Избранное</button></nav>
+<button id="settings" class="round" data-icon="gear" aria-label="Настройки"></button></div></header>
+<main class="wrap"><div class="row heading"><h1>Мои растения</h1><span id="count"></span><button class="primary" data-icon="plus" id="add">Добавить<span> растение</span></button></div>
+<div class="row tools"><label class="search" data-icon="search"><input type="search" placeholder="Поиск растений" aria-label="Поиск растений" id="query"></label>
+<label class="filter" id="filter" data-icon="shelf"><span>Все полки</span><i data-icon="down"></i><select id="shelves" aria-label="Выбрать полку"></select></label>
+<label class="filter" data-icon="sort" title="Сортировка"><select id="sort" aria-label="Сортировка"><option>Сначала новые</option><option>Сначала старые</option><option>По названию</option><option>По дате покупки</option></select></label></div>
+<section id="cards"></section><div id="examples" hidden>В коллекции есть примеры. <button>Убрать примеры</button></div></main>
+<dialog id="modal"></dialog><div role="status" hidden id="toast"></div></body></html>
